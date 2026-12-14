@@ -48,21 +48,19 @@ jobs:
           evidence="$RUNNER_TEMP/pr314-evidence"
           exec > >(tee "$evidence/acceptance.log") 2>&1
           fixture="$(mktemp -d "$RUNNER_TEMP/pr314-volumes.XXXXXX")"
-          export AIV_TEST_CASE_INSENSITIVE_DIR="$fixture/insensitive"
-          export AIV_TEST_CASE_SENSITIVE_DIR="$fixture/sensitive"
-          cleanup() {
-            diskutil unmount "$AIV_TEST_CASE_SENSITIVE_DIR" || true
-            hdiutil detach "$AIV_TEST_CASE_INSENSITIVE_DIR" || true
-          }
-          trap cleanup EXIT
-          mkdir "$AIV_TEST_CASE_INSENSITIVE_DIR" "$AIV_TEST_CASE_SENSITIVE_DIR"
-          hdiutil create -size 256m -fs APFS -volname AIVInsensitive "$fixture/insensitive.dmg"
-          hdiutil attach -nobrowse -mountpoint "$AIV_TEST_CASE_INSENSITIVE_DIR" "$fixture/insensitive.dmg"
-          diskutil info -plist "$AIV_TEST_CASE_INSENSITIVE_DIR" > "$evidence/insensitive-volume.plist"
-          container="$(python3 -c 'import plistlib, sys; p = plistlib.load(sys.stdin.buffer); print(p.get("APFSContainerReference") or p["ParentWholeDisk"])' < "$evidence/insensitive-volume.plist")"
-          [[ "$container" =~ ^disk[0-9]+$ ]]
-          sudo -n diskutil apfs addVolume "$container" APFSX AIVSensitive -mountpoint "$AIV_TEST_CASE_SENSITIVE_DIR"
-          sudo -n chown "$(id -u):$(id -g)" "$AIV_TEST_CASE_SENSITIVE_DIR"
+          insensitive="AIVInsensitive-${GITHUB_RUN_ID}"
+          sensitive="AIVSensitive-${GITHUB_RUN_ID}"
+          export AIV_TEST_CASE_INSENSITIVE_DIR="/Volumes/$insensitive"
+          export AIV_TEST_CASE_SENSITIVE_DIR="/Volumes/$sensitive"
+          hdiutil create -size 1g -layout NONE -type SPARSE "$fixture/volumes.sparseimage"
+          hdiutil attach -nomount -readwrite -plist "$fixture/volumes.sparseimage" > "$evidence/disk-image-attachment.plist"
+          device="$(python3 -c 'import plistlib, sys; entities=plistlib.load(sys.stdin.buffer)["system-entities"]; assert len(entities)==1; print(entities[0]["dev-entry"])' < "$evidence/disk-image-attachment.plist")"
+          [[ "$device" =~ ^/dev/disk[0-9]+$ ]]
+          trap 'hdiutil detach "$device" || true' EXIT
+          diskutil info -plist "$device" > "$evidence/disk-image-device.plist"
+          python3 -c 'import plistlib, sys; p=plistlib.load(sys.stdin.buffer); assert p["VirtualOrPhysical"]=="Virtual" and p["WholeDisk"], p' < "$evidence/disk-image-device.plist"
+          sudo -n diskutil partitionDisk "$device" GPT APFS "$insensitive" 50% APFSX "$sensitive" 0b
+          sudo -n chown "$(id -u):$(id -g)" "$AIV_TEST_CASE_INSENSITIVE_DIR" "$AIV_TEST_CASE_SENSITIVE_DIR"
           diskutil info "$AIV_TEST_CASE_INSENSITIVE_DIR"
           diskutil info "$AIV_TEST_CASE_SENSITIVE_DIR"
           stat -f '%d %N' "$AIV_TEST_CASE_INSENSITIVE_DIR" "$AIV_TEST_CASE_SENSITIVE_DIR"
