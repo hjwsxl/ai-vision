@@ -1,0 +1,91 @@
+name: PR 314 macOS ownership lock verification
+
+on:
+  push:
+    branches: [validation/pr314-macos-lock]
+
+permissions:
+  contents: read
+
+jobs:
+  ownership-lock:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.7'
+          cache: false
+      - name: Verify runtime and candidate identity
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pr314-evidence"
+          {
+            set -x
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            git log -1 --format='%H %P'
+            git status --porcelain
+            sw_vers
+            uname -sm
+            id
+            ls -ld /tmp /private/tmp
+            go env GOOS GOARCH GOVERSION
+            test "$(uname -m)" = arm64
+            test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.25.7
+            python3 .github/pr314-macos-validation/source.py "$RUNNER_TEMP/pr314-evidence/source-manifest.json"
+            shasum -a 256 .github/pr314-macos-validation/*.py .github/workflows/pr314-macos-lock.yml
+          } 2>&1 | tee "$RUNNER_TEMP/pr314-evidence/identity.log"
+      - name: Run macOS APFS and process acceptance tests
+        shell: bash
+        working-directory: aivision-cli
+        env:
+          GOTOOLCHAIN: go1.25.7
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/pr314-evidence"
+          exec > >(tee "$evidence/acceptance.log") 2>&1
+          fixture="$(mktemp -d "$RUNNER_TEMP/pr314-volumes.XXXXXX")"
+          export AIV_TEST_CASE_INSENSITIVE_DIR="$fixture/insensitive"
+          export AIV_TEST_CASE_SENSITIVE_DIR="$fixture/sensitive"
+          cleanup() {
+            hdiutil detach "$AIV_TEST_CASE_SENSITIVE_DIR" || true
+            hdiutil detach "$AIV_TEST_CASE_INSENSITIVE_DIR" || true
+          }
+          trap cleanup EXIT
+          mkdir "$AIV_TEST_CASE_INSENSITIVE_DIR" "$AIV_TEST_CASE_SENSITIVE_DIR"
+          hdiutil create -size 256m -fs APFS -volname AIVInsensitive "$fixture/insensitive.dmg"
+          hdiutil attach -nobrowse -mountpoint "$AIV_TEST_CASE_INSENSITIVE_DIR" "$fixture/insensitive.dmg"
+          hdiutil create -size 256m -fs APFSX -volname AIVSensitive "$fixture/sensitive.dmg"
+          hdiutil attach -nobrowse -mountpoint "$AIV_TEST_CASE_SENSITIVE_DIR" "$fixture/sensitive.dmg"
+          diskutil info "$AIV_TEST_CASE_INSENSITIVE_DIR"
+          diskutil info "$AIV_TEST_CASE_SENSITIVE_DIR"
+          stat -f '%d %N' "$AIV_TEST_CASE_INSENSITIVE_DIR" "$AIV_TEST_CASE_SENSITIVE_DIR"
+          go test -mod=vendor -c -o "$RUNNER_TEMP/aiv-state.test" ./internal/state
+          shasum -a 256 "$RUNNER_TEMP/aiv-state.test"
+          go version -m "$RUNNER_TEMP/aiv-state.test"
+          failed=0
+          run_case() {
+            local name="$1"
+            shift
+            if "$@" 2>&1 | tee "$evidence/$name.log"; then
+              printf '%s PASS\n' "$name" | tee -a "$evidence/results.txt"
+            else
+              printf '%s FAIL\n' "$name" | tee -a "$evidence/results.txt"
+              failed=1
+            fi
+          }
+          run_case state-go go test -mod=vendor -count=1 -v -run 'Test(DriverLockDarwinVolumeCaseRules|DriverOwnershipLock|StatePurgeProtectsDriverLockDirectory)' ./internal/state
+          run_case compose-go go test -mod=vendor -count=1 -v -run '^(TestDockerAndComposeCannotClaimSameState|TestExistingFileComposeDoesNotNeedWritableStateGrandparent)$' ./internal/deploy/compose
+          for scenario in insensitive sensitive symlink permission; do
+            run_case "process-$scenario" python3 ../.github/pr314-macos-validation/locks.py "$RUNNER_TEMP/aiv-state.test" "$scenario"
+          done
+          exit "$failed"
+      - name: Upload macOS verification receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr314-macos-verification
+          path: ${{ runner.temp }}/pr314-evidence
