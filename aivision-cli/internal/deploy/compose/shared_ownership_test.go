@@ -4,6 +4,7 @@ package compose
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,7 +172,7 @@ func TestExistingFileComposeDoesNotNeedWritableStateGrandparent(t *testing.T) {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(ancestor, 0500); err != nil {
+	if err := os.Chmod(ancestor, 0100); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(ancestor, 0700) })
@@ -183,6 +184,27 @@ func TestExistingFileComposeDoesNotNeedWritableStateGrandparent(t *testing.T) {
 	volume["labels"].(map[string]string)["io.aivision.state-dir"] = stateDir
 	var calls [][]string
 	execute := fixtureExecutor(t, config, &calls)
+	if err := os.Chmod(ancestor, 0000); err != nil {
+		t.Fatal(err)
+	}
+	err := runLifecycle(execute, file, os.DevNull, "up", false)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected Compose to fail with insufficient path permissions: %v", err)
+	}
+	if err := os.Chmod(ancestor, 0100); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := Ownership(stateDir); err != nil || owner != Unowned {
+		t.Fatalf("insufficient permissions left a marker: %s, %v", owner, err)
+	}
+	for _, command := range calls {
+		for _, arg := range command {
+			switch arg {
+			case "up", "down", "stop", "rm", "run":
+				t.Fatalf("insufficient permissions allowed a Docker mutation: %v", command)
+			}
+		}
+	}
 	if err := runLifecycle(execute, file, os.DevNull, "up", false); err != nil {
 		t.Fatal(err)
 	}

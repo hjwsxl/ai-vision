@@ -1,12 +1,14 @@
 package state
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // _PC_CASE_SENSITIVE from Darwin's sys/unistd.h.
@@ -54,23 +56,54 @@ func driverLockPathKey(path string) (string, error) {
 }
 
 func deploymentEntrySpelling(parent, name string) (string, error) {
-	info, err := os.Stat(filepath.Join(parent, name))
+	path := filepath.Join(parent, name)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return "", err
 	}
-	entries, err := os.ReadDir(parent)
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("deployment path changed to a symbolic link: %s", path)
+	}
+
+	// Darwin's getattrlist returns ATTR_CMN_NAME for the individual entry and
+	// requires path lookup instead of a directory listing. Keep this usable
+	// in the CLI's CGO_ENABLED=0 builds.
+	const (
+		attrCmnName   = 1
+		fsoptNoFollow = 1
+		nameRef       = 4 // attrreference begins just after the result length
+		fixedSize     = nameRef + 8
+	)
+	attrs := struct {
+		count                                 uint16
+		_                                     uint16
+		common, volume, directory, file, fork uint32
+	}{count: 5, common: attrCmnName}
+	pathPtr, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return "", err
 	}
-	for _, entry := range entries {
-		if entry.Name() == name {
-			return name, nil
-		}
+	var result [fixedSize + 1024]byte
+	_, _, errno := syscall.Syscall6(syscall.SYS_GETATTRLIST, uintptr(unsafe.Pointer(pathPtr)),
+		uintptr(unsafe.Pointer(&attrs)), uintptr(unsafe.Pointer(&result[0])), uintptr(len(result)), fsoptNoFollow, 0)
+	if errno != 0 {
+		return "", fmt.Errorf("read filesystem spelling for %s: %w", path, errno)
 	}
-	for _, entry := range entries {
-		if candidate, err := entry.Info(); err == nil && os.SameFile(info, candidate) {
-			return entry.Name(), nil
-		}
+
+	total := int(binary.NativeEndian.Uint32(result[:4]))
+	start := nameRef + int(int32(binary.NativeEndian.Uint32(result[nameRef:])))
+	length := int(binary.NativeEndian.Uint32(result[nameRef+4:]))
+	if total < fixedSize || total > len(result) || start < fixedSize || start >= total ||
+		length < 2 || length > total-start || result[start+length-1] != 0 {
+		return "", fmt.Errorf("invalid filesystem spelling for %s", path)
 	}
-	return "", fmt.Errorf("filesystem spelling changed for %s", filepath.Join(parent, name))
+	spelling := string(result[start : start+length-1])
+	if spelling == "." || spelling == ".." || strings.ContainsAny(spelling, "/\x00") {
+		return "", fmt.Errorf("invalid filesystem spelling for %s", path)
+	}
+	actual, err := os.Lstat(filepath.Join(parent, spelling))
+	if err != nil || !os.SameFile(info, actual) {
+		return "", fmt.Errorf("filesystem spelling changed for %s", path)
+	}
+	return spelling, nil
 }

@@ -17,5 +17,5 @@ payload = (json.dumps(source, indent=2) + "\n").encode()
 digest = hashlib.sha256(payload).hexdigest()
 Path(sys.argv[1]).write_bytes(payload)
 print(f"candidate source manifest: {len(source)} files, SHA256 {digest}")
-if digest != "9cb5a1f9488fa57fea4c667e5171cd0c505de744e2c6952042772070835412c8":
+if digest != "dc50d4425100030007aecb7714ac5335c6a3e474f170cffa5083b70f276b525c":
     raise SystemExit("candidate source identity mismatch")

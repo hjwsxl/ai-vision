@@ -54,12 +54,41 @@ func TestDriverLockDarwinVolumeCaseRules(t *testing.T) {
 			if err := os.Mkdir(upper, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if !scenario.insensitive {
-				if err := os.Mkdir(lower, 0700); err != nil {
-					t.Fatal(err)
+			if scenario.insensitive {
+				spelling, err := deploymentEntrySpelling(root, filepath.Base(lower))
+				if err != nil || spelling != filepath.Base(upper) {
+					t.Fatalf("expected on-disk spelling %q, got %q: %v", filepath.Base(upper), spelling, err)
 				}
+			} else if err := os.Mkdir(lower, 0700); err != nil {
+				t.Fatal(err)
 			}
 			verify()
 		})
 	}
+}
+
+func TestDriverOwnershipLockThroughSearchOnlyAncestor(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an ordinary user without permission bypass")
+	}
+	ancestor := filepath.Join(t.TempDir(), "search-only")
+	dir := filepath.Join(ancestor, "project", "state")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ancestor, 0100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ancestor, 0700) })
+	if _, err := os.ReadDir(ancestor); !os.IsPermission(err) {
+		t.Fatalf("expected directory listings to be denied: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "can-write"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := AcquireDriverOwnershipLock(dir)
+	if err != nil {
+		t.Fatalf("could not lock writable state through a searchable ancestor: %v", err)
+	}
+	unlock()
 }
