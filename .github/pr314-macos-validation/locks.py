@@ -23,8 +23,9 @@ def hold(path):
             assert select.select([child.stdout], [], [], 15)[0], "lock holder did not report readiness"
             line = child.stdout.readline()
             if line != "holding\n":
-                extra, _ = child.communicate(timeout=10)
-                raise AssertionError(f"failed to hold {path}: {line}{extra}")
+                child.stdin.close()
+                child.wait(timeout=10)
+                raise AssertionError(f"failed to hold {path}: {line}{child.stdout.read()}")
             yield
             child.communicate("\n", timeout=15)
             assert child.returncode == 0, f"lock holder exited {child.returncode}"
@@ -84,11 +85,15 @@ def permission():
                 print(f"Fixture confirmed searchable and not listable: {exc}", flush=True)
             else:
                 raise AssertionError("fixture did not deny listing")
-            with hold(state):
-                pass
-            print("PASS state locked through a search-only ancestor", flush=True)
+            args, env = command(state)
+            result = subprocess.run(args, env=env, input="\n", capture_output=True, text=True, timeout=15)
+            print(result.stdout + result.stderr, end="", flush=True)
         finally:
             parent.chmod(0o700)
+        with hold(state):
+            print("Control acquired the same state lock with ancestor listing restored", flush=True)
+        assert result.returncode == 0 and "holding" in result.stdout, "failed to lock through a search-only ancestor"
+        print("PASS state locked through a search-only ancestor", flush=True)
 
 {"insensitive": case_insensitive, "sensitive": case_sensitive,
  "symlink": symlink, "permission": permission}[scenario]()
