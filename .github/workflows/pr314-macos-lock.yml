@@ -67,6 +67,8 @@ jobs:
           go test -mod=vendor -c -o "$RUNNER_TEMP/aiv-state.test" ./internal/state
           shasum -a 256 "$RUNNER_TEMP/aiv-state.test"
           go version -m "$RUNNER_TEMP/aiv-state.test"
+          go build -mod=vendor -o "$RUNNER_TEMP/aiv" .
+          shasum -a 256 "$RUNNER_TEMP/aiv"
           failed=0
           run_case() {
             local name="$1"
@@ -82,6 +84,10 @@ jobs:
           run_case compose-go go test -mod=vendor -count=1 -v -run '^(TestDockerAndComposeCannotClaimSameState|TestExistingFileComposeDoesNotNeedWritableStateGrandparent)$' ./internal/deploy/compose
           for scenario in insensitive sensitive symlink permission; do
             run_case "process-$scenario" python3 ../.github/pr314-macos-validation/locks.py "$RUNNER_TEMP/aiv-state.test" "$scenario"
+          done
+          run_case cli-alias-go go test -mod=vendor -count=1 -v -run '^TestDeferredDockerAliasProcesses$' ./internal/cli
+          for scenario in case symlink; do
+            run_case "clients-$scenario" python3 ../.github/pr314-macos-validation/clients.py "$RUNNER_TEMP/aiv" "$evidence" "$scenario"
           done
           exit "$failed"
       - name: Upload macOS verification receipts
