@@ -51,15 +51,18 @@ jobs:
           export AIV_TEST_CASE_INSENSITIVE_DIR="$fixture/insensitive"
           export AIV_TEST_CASE_SENSITIVE_DIR="$fixture/sensitive"
           cleanup() {
-            hdiutil detach "$AIV_TEST_CASE_SENSITIVE_DIR" || true
+            diskutil unmount "$AIV_TEST_CASE_SENSITIVE_DIR" || true
             hdiutil detach "$AIV_TEST_CASE_INSENSITIVE_DIR" || true
           }
           trap cleanup EXIT
           mkdir "$AIV_TEST_CASE_INSENSITIVE_DIR" "$AIV_TEST_CASE_SENSITIVE_DIR"
           hdiutil create -size 256m -fs APFS -volname AIVInsensitive "$fixture/insensitive.dmg"
           hdiutil attach -nobrowse -mountpoint "$AIV_TEST_CASE_INSENSITIVE_DIR" "$fixture/insensitive.dmg"
-          hdiutil create -size 256m -fs APFSX -volname AIVSensitive "$fixture/sensitive.dmg"
-          hdiutil attach -nobrowse -mountpoint "$AIV_TEST_CASE_SENSITIVE_DIR" "$fixture/sensitive.dmg"
+          diskutil info -plist "$AIV_TEST_CASE_INSENSITIVE_DIR" > "$evidence/insensitive-volume.plist"
+          container="$(python3 -c 'import plistlib, sys; p = plistlib.load(sys.stdin.buffer); print(p.get("APFSContainerReference") or p["ParentWholeDisk"])' < "$evidence/insensitive-volume.plist")"
+          [[ "$container" =~ ^disk[0-9]+$ ]]
+          sudo -n diskutil apfs addVolume "$container" APFSX AIVSensitive -mountpoint "$AIV_TEST_CASE_SENSITIVE_DIR"
+          sudo -n chown "$(id -u):$(id -g)" "$AIV_TEST_CASE_SENSITIVE_DIR"
           diskutil info "$AIV_TEST_CASE_INSENSITIVE_DIR"
           diskutil info "$AIV_TEST_CASE_SENSITIVE_DIR"
           stat -f '%d %N' "$AIV_TEST_CASE_INSENSITIVE_DIR" "$AIV_TEST_CASE_SENSITIVE_DIR"
