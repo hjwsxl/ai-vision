@@ -9,11 +9,12 @@ permissions:
 
 jobs:
   ownership-lock:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 1fc156378f7b4e17bf64b5f0601118d4397d2682
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
@@ -25,7 +26,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pr314-evidence"
           {
             set -x
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test "$(git rev-parse HEAD)" = 1fc156378f7b4e17bf64b5f0601118d4397d2682
             git log -1 --format='%H %P'
             git status --porcelain
             sw_vers
@@ -33,7 +34,7 @@ jobs:
             id
             ls -ld /tmp /private/tmp
             go env GOOS GOARCH GOVERSION
-            test "$(uname -m)" = arm64
+            test "$(uname -m)" = x86_64
             test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.25.7
             python3 .github/pr314-macos-validation/source.py "$RUNNER_TEMP/pr314-evidence/source-manifest.json"
             shasum -a 256 .github/pr314-macos-validation/*.py .github/workflows/pr314-macos-lock.yml
